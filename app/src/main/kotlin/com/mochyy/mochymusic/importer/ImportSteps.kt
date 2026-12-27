@@ -78,16 +78,20 @@ internal class ImportSteps(
         val dates = sourceDates(matched)
         fileIntoLibrary(matched.map { it.item.id }, dates)
 
-        // liked when they were liked on the source, so they sit among the existing likes in that order
+                // liked when they were liked on the source, so they sit in exact Spotify order (newest at top)
         val newlyLiked = mutableListOf<String>()
         matched.forEach { (_, item) ->
             val song = database.getSongById(item.id)?.song ?: return@forEach
+            val targetDate = dates.getValue(item.id)
             if (!song.liked) {
-                database.update(song.copy(liked = true, likedDate = dates.getValue(item.id)))
+                database.update(song.copy(liked = true, likedDate = targetDate))
                 sessionId?.let { database.markLikedByImport(it, item.id) }
                 newlyLiked += item.id
+            } else {
+                database.update(song.copy(likedDate = targetDate))
             }
         }
+
         progress.update { it.copy(likedAdded = it.likedAdded + newlyLiked.size) }
 
         // remembered either way: a like that fails now (or before signing in) goes up on the next sync
@@ -126,19 +130,18 @@ internal class ImportSteps(
     }
 
     /** when each song was added on the source so lists keep its order, a song with no date gets one just before the song above it since dateless sources list newest first */
-    private fun sourceDates(matched: List<Matched>): Map<String, LocalDateTime> {
+        private fun sourceDates(matched: List<Matched>): Map<String, LocalDateTime> {
         val now = LocalDateTime.now()
         val dates = HashMap<String, LocalDateTime>()
-        var previous: LocalDateTime? = null
-        matched.forEach { (track, item) ->
-            val date = track.addedAtMs?.let { LocalDateTime.ofInstant(Instant.ofEpochMilli(it), ZoneId.systemDefault()) }
-                ?: previous?.minusSeconds(1)
-                ?: now
+        matched.forEachIndexed { index, (track, item) ->
+            val date = track.addedAtMs?.let {
+                LocalDateTime.ofInstant(Instant.ofEpochMilli(it), ZoneId.systemDefault())
+            } ?: now.minusSeconds(index.toLong())
             dates[item.id] = date
-            previous = date
         }
         return dates
     }
+
 
     /** cover is the playlist's own picture on the source; without one the app shows its songs' covers */
     private suspend fun importPlaylist(
@@ -296,9 +299,11 @@ internal class ImportSteps(
         tracks.map { track ->
             async {
                 semaphore.withPermit {
+                                        delay(350L)
                     val item = try {
                         matcher.match(track)
                     } catch (e: CancellationException) {
+
                         throw e
                     } catch (e: Exception) {
                         Timber.w(e, "Match failed for ${track.title}")
@@ -319,7 +324,7 @@ internal class ImportSteps(
     }
 
     private companion object {
-        const val MATCH_PARALLELISM = 4
+        const val MATCH_PARALLELISM = 1
         const val LIKE_DELAY_MS = 120L
     }
 }
